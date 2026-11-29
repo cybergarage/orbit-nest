@@ -187,7 +187,7 @@ test("creation retries retain one Project and Session and reject changed operati
 		await contextOf(runtime).select("research", s);
 		assert.throws(
 			() => runtime.submit("research", "Read sources", "no-sources", "summary"),
-			/local chat only/,
+			/no source grant was transferred/,
 		);
 		assert.equal(runtime.store.snapshot().runs.length, 0);
 	} finally {

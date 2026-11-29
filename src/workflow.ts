@@ -37,6 +37,12 @@ export function scopeLabel(payload: unknown): string {
 		scope?: { folder?: string; page?: string; files?: string[] };
 	};
 	if (p.kind === "memory") return "This Companion's local memory only";
+	if (p.kind === "project-briefing") {
+		const target = capturedContext(payload);
+		return target
+			? `Project briefing · ${target.projectName ?? target.projectId} / ${target.sessionName ?? target.sessionId} · approved notes only`
+			: "Unrecognized Project briefing scope";
+	}
 	if (p.kind === "chat") {
 		try {
 			const context = capturedContext(payload);

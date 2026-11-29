@@ -154,7 +154,8 @@ async function startHost(): Promise<void> {
 				if (
 					value !== "chat" &&
 					value !== "summary" &&
-					value !== "writing-review"
+					value !== "writing-review" &&
+					value !== "project-briefing"
 				)
 					throw Error("Invalid task mode");
 				return value;
@@ -321,7 +322,7 @@ async function startHost(): Promise<void> {
 				runtime.schedule(id(), p.prompt, p.minutes, mode());
 			} else if (command === "pause") {
 				if (typeof p.paused !== "boolean") throw Error("Invalid pause");
-				runtime.store.pause(id(), p.paused);
+				runtime.pauseRoutine(id(), p.paused);
 			} else if (command === "cancel") runtime.cancel(id());
 			else if (command === "approve") {
 				if (typeof p.allow !== "boolean") throw Error("Invalid approval");

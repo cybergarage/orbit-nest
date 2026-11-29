@@ -708,9 +708,10 @@ export class ProjectContext {
 		const state = this.host.store.snapshot(),
 			receipts = this.data().projected;
 		for (const run of state.runs) {
-			const task = run.payload as { context?: ContextTarget; prompt?: string };
+			const task = run.payload as { kind?: string; prompt?: string };
 			if (
 				run.status !== "succeeded" ||
+				task.kind === "project-briefing" ||
 				capturedContext(run.payload)?.sessionId !== target.sessionId
 			)
 				continue;
@@ -755,6 +756,37 @@ export class ProjectContext {
 			}
 		}
 	}
+	/** Read-only capture for a briefing; it never acquires a transcript writer. */
+	prepareBriefing(target: ContextTarget, runId: string) {
+		return this.serial(async () => {
+			await this.validate(target);
+			const snapshot = await this.memory.prepare(target.sessionId, runId, {
+				mode: "curated",
+			});
+			const validate = async () => {
+				await this.validate(target);
+				if ((await this.noteGeneration(target)) !== snapshot.generation)
+					throw new Error(
+						"Project notes changed; briefing result was not saved",
+					);
+			};
+			await validate();
+			this.host.store.setData("contextEvidence", {
+				...(this.host.store.snapshot().data.contextEvidence as object),
+				[runId]: snapshot,
+			});
+			return {
+				source: snapshot.rendered,
+				commit: (authorize: () => void, save: () => void) =>
+					this.serial(async () => {
+						await validate();
+						authorize();
+						save();
+					}),
+			};
+		});
+	}
+
 	async begin(
 		target: ContextTarget,
 		runId: string,
@@ -1139,7 +1171,8 @@ export class ProjectContext {
 
 	async project(run: ScheduledRun): Promise<void> {
 		if (run.status !== "succeeded") return;
-		const task = run.payload as { context?: ContextTarget; prompt?: string };
+		const task = run.payload as { kind?: string; prompt?: string };
+		if (task.kind === "project-briefing") return;
 		const target = capturedContext(run.payload);
 		if (!target) return;
 		const projection = this.projectionIdentity(run, target, task.prompt);
