@@ -181,3 +181,80 @@ test("pausing and resuming cannot restore authority to in-flight output", async 
 		await fs.rm(f.root, { recursive: true, force: true });
 	}
 });
+
+for (const change of ["own note", "other Project note", "membership"] as const) {
+	test(`briefing commit rechecks its captured scope after a change to ${change}`, async () => {
+		let signalInference!: () => void;
+		const inference = new Promise<void>((resolve) => {
+			signalInference = resolve;
+		});
+		let finishInference!: () => void;
+		const response = new Promise<void>((resolve) => {
+			finishInference = resolve;
+		});
+		const f = await fixture(async () => {
+			signalInference();
+			await response;
+		});
+		let pending: Promise<void> | undefined;
+		try {
+			const runId = f.runtime.store.enqueue(
+				"manual:change-during-briefing",
+				f.routine.payload,
+			);
+			pending = f.runtime.tick();
+			await Promise.race([
+				inference,
+				pending.then(() => {
+					throw Error("Briefing did not reach the synthetic model");
+				}),
+			]);
+			const [own, other] = f.projects;
+			if (change === "membership") {
+				await f.context.projects.changeMembership(own.session, {
+					projectId: other.project,
+					sourceProjectId: own.project,
+					operationId: randomUUID(),
+					expectedRevision: 1,
+				});
+			} else {
+				const target = change === "own note" ? own : other;
+				await f.context.select(bot, target.session);
+				await f.context.addMemory(
+					bot,
+					"A note added while inference was in flight.",
+					randomUUID(),
+					target.session,
+				);
+			}
+			finishInference();
+			await pending;
+			const state = f.runtime.store.snapshot();
+			const run = state.runs.find((r) => r.id === runId);
+			const notifications = f.runtime.notifications.list(state);
+			const [request] = f.requests;
+			assert.equal(f.requests.length, 1);
+			assert.match(request, /Cobalt is the approved field color/);
+			assert.doesNotMatch(request, /Foreign private note|A note added/);
+			if (change === "other Project note") {
+				assert.equal(run?.status, "succeeded");
+				assert.equal(notifications.length, 1);
+				assert.equal(notifications[0].runId, runId);
+				assert.equal(notifications[0].target?.sessionId, own.session);
+			} else {
+				assert.equal(run?.status, "failed");
+				assert.match(
+					run?.result ?? "",
+					change === "own note" ? /notes changed/i : /membership|scope/i,
+				);
+				assert.doesNotMatch(run?.result ?? "", /Synthetic Project briefing/);
+				assert.equal(notifications.length, 0);
+			}
+		} finally {
+			finishInference();
+			await pending;
+			await f.runtime.close();
+			await fs.rm(f.root, { recursive: true, force: true });
+		}
+	});
+}
