@@ -95,7 +95,7 @@ Shared durability is implemented in cybergarage/orbit's `DurableWorkStore`, not 
 
 ## Reviewed core dependency
 
-`vendor/orbit-core-<source>.tgz` is a committed, reproducible npm package from the reviewed shared-core commit (now merged into Orbit main). `vendor/core-provenance.json` pins its full source commit and SHA-256. It is not an npm release. Regenerate only from the reviewed core revision using `npm pack`, then update both provenance and package lock. The dependency is bundled into Electron main; no sibling checkout is needed after installation. The Orbit package retains its existing licensing and notices.
+Nest pins the published [Orbit `0.9.4-next.3`](https://github.com/cybergarage/orbit/releases/tag/v0.9.4-next.3) package by exact version, source commit and npm integrity. `npm ci` installs the registry artifact; no archive or sibling Core checkout is needed in the repository. See [Core integration](docs/core-integration.md) for the pin checks and upgrade procedure. The Orbit package retains its existing licensing and notices.
 
 ## Verification
 
