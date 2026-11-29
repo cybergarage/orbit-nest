@@ -74,6 +74,22 @@ The explicitly selected local model gets the Companion's name/personality/tone/r
 
 Edit memory explicitly or choose Review saving to memory on a completed result. The exact replacement is displayed on a persistent approval card. If memory changed after the proposal, approval fails closed and preserves the newer memory. Approval and the eventual local memory mutation/result are durable. No external write tools are present. An interrupted memory attempt is conservatively marked unknown; confirm it stopped before closing unresolved work. No automatic replay of uncertain effects.
 
+## Project briefings
+
+Select a Bot, a Project conversation and an explicit local Ollama model. In
+Task options, choose **Project briefing**, enter a focus or question and
+preview the scope before saving. The saved routine starts paused: **Run now**
+runs it once, while **Resume** explicitly permits future scheduled runs.
+The existing Core scheduler handles recurring occurrences. Approved, eligible
+Project notes are the only source; the routine does not read the conversation
+or external sources and does not write to the conversation or memory.
+
+The originating conversation's local Inbox shows completion receipts and
+recent non-successful attempts. Open the receipt for the captured scope and
+note evidence. Changed membership blocks model dispatch, and a pause or note
+change during a scheduled run prevents its output from being saved as
+completed. No cloud calls, external sends or unattended activation.
+
 ## 2D workflow board
 
 Home shows each Companion's role summary, actual current work, next recurring job and optional latest persisted result. Inspect captured scopes in receipts, Plugins or Bot settings. Open saved result focuses its real history receipt. State filters distinguish approval required, queued, running, completed, failed, cancelled and unknown/interrupted. Completion is the shared Orbit run status, never inferred from chat wording; a result receipt records local model output or an approved memory update, not proof of an external action.

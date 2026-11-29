@@ -430,7 +430,12 @@ function card(run: ScheduledRun): string {
 }
 interface ContextView extends NotesInspection {
 	projects: { id: string; name: string }[];
-	sessions: { projectId: string; sessionId: string; name: string }[];
+	sessions: {
+		projectId: string;
+		sessionId: string;
+		membershipRevision?: number;
+		name: string;
+	}[];
 	selected: string;
 }
 const contextOperations = new Map<string, string>();
@@ -460,10 +465,16 @@ function notificationRow(notice: ResultNotice): string {
 		notice.delivery === "delivered"
 			? `<button class="secondary" data-notification-read="${htmlText(notice.id)}">Mark result read</button>`
 			: "";
+	const run = state.runs.find((r) => r.id === notice.runId);
+	const briefing =
+		(run?.payload as { kind?: string } | undefined)?.kind ===
+		"project-briefing";
 	const label =
 		notice.delivery === "pending"
 			? "Delivery pending"
-			: "Saved result available";
+			: briefing
+				? "Project briefing available"
+				: "Saved result available";
 	return `<p data-notice="${htmlText(notice.id)}">${label} <button class="secondary" data-receipt="${htmlText(notice.runId)}">Open saved result</button>${readButton}</p>`;
 }
 function notificationMarkup(botId: string): string {
@@ -471,8 +482,34 @@ function notificationMarkup(botId: string): string {
 		.filter((notice) => !notice.read)
 		.map(notificationRow)
 		.join("");
-	const count = unseen(botId, contextView(botId).selected);
-	return `<section aria-label="Local result notifications"><h2>Unseen results · ${count}</h2>${rows}<details><summary>About saved results</summary><p class="muted">Opening a conversation does not mark results read. Delivery and read receipts are separate from execution and approval.</p></details></section>`;
+	const view = contextView(botId);
+	const selected = view.sessions.find((s) => s.sessionId === view.selected);
+	const blocked = selected
+		? state.runs
+				.filter((run) => {
+					if (
+						!["failed", "unknown", "cancelled"].includes(run.status) ||
+						(run.payload as { kind?: string })?.kind !== "project-briefing"
+					)
+						return false;
+					const target = capturedContext(run.payload);
+					return (
+						target?.botId === botId &&
+						target.projectId === selected.projectId &&
+						target.sessionId === selected.sessionId &&
+						target.membershipRevision === selected.membershipRevision
+					);
+				})
+				.slice(-5)
+				.reverse()
+				.map(
+					(run) =>
+						`<p>Project briefing · ${STATUS_LABELS[run.status]} <button class="secondary" data-receipt="${htmlText(run.id)}">Inspect attempt</button></p>`,
+				)
+				.join("")
+		: "";
+	const count = unseen(botId, view.selected);
+	return `<section aria-label="Local result notifications"><p class="muted">Inbox</p><h2>Unseen results · ${count}</h2>${rows}${blocked}<details><summary>About saved results</summary><p class="muted">Opening a conversation does not mark results read. Delivery and read receipts are separate from execution and approval.</p></details></section>`;
 }
 function contextMarkup(botId: string): string {
 	const context = contextView(botId);
@@ -493,7 +530,7 @@ function contextMarkup(botId: string): string {
 		.join("");
 	const notes = context.selected ? projectNotesMarkup(context) : "";
 	const hint = context.selected
-		? "Only this conversation and its Project notes reach the local model. Legacy Bot memory and other conversations are excluded. Project mode currently supports local chat only."
+		? "Only this conversation and its Project notes reach the local model. Legacy Bot memory and other conversations are excluded. Project mode supports local chat and read-only briefings."
 		: "Existing history, memory and routines remain unclassified. Selecting a Project does not import or move them.";
 	const createDisabled = context.projects.length ? "" : "disabled";
 	return `<section aria-label="Project conversations"><h2>Project conversations</h2><label>Conversation context<select id="context-session" aria-label="Conversation context"><option value="">Legacy / unclassified · Bot history and memory${unseenSuffix(botId, "")}</option>${sessionOptions}</select></label><p class="muted">${hint}</p><details><summary>Create Project or conversation</summary><label>New Project name<input id="project-name" maxlength="100"></label><button class="secondary" id="project-create">Create Project</button><label>Project for new conversation<select id="conversation-project">${projectOptions}</select></label><label>New conversation name<input id="conversation-name" maxlength="100"></label><button class="secondary" id="session-create" ${createDisabled}>Create conversation</button></details>${notes}</section>`;
@@ -625,7 +662,8 @@ function bindWorkActions(): void {
 	for (const b of root.querySelectorAll<HTMLButtonElement>("[data-receipt]"))
 		b.onclick = () => {
 			filter = "all";
-			renderActivity();
+			panel = "tasks";
+			render();
 			const run = document.getElementById(`run-${b.dataset.receipt}`);
 			run?.scrollIntoView({ block: "start" });
 			run?.focus();
@@ -764,6 +802,7 @@ function messagesMarkup(bot: Bot): string {
 		(run) =>
 			(run.payload as { botId?: string }).botId === bot.id &&
 			displayedSession(run.payload) === contextView(bot.id).selected &&
+			(run.payload as { kind?: string }).kind !== "project-briefing" &&
 			typeof (run.payload as { prompt?: string }).prompt === "string",
 	);
 	return (
@@ -807,7 +846,7 @@ function botWorkspace(
  <div id="bot-panel" class="management-panel" role="region" aria-labelledby="panel-heading" ${panel ? "" : "hidden"}><div class="panel-heading"><h2 id="panel-heading">${htmlText(panelNames[panel] ?? "Bot tools")}</h2><button id="panel-close" class="secondary" aria-label="Close Bot tools">Close</button></div>
  <div data-panel-content="conversations" ${panel === "conversations" ? "" : "hidden"}>${conversationLinks(current ?? selected)}<div id="local-result-notifications">${notificationMarkup(selected.id)}</div><details id="input-receipts-panel" data-scope="${htmlText(selectedKey)}" ${inputReceiptsOpen(selected.id, selectedSession) ? "open" : ""}><summary>Received local inputs</summary><div id="local-input-receipts">${localInputMarkup(selected.id)}</div></details></div>
  <div data-panel-content="projects" ${panel === "projects" ? "" : "hidden"}><details class="context-tools" data-bot-id="${htmlText(selected.id)}" open><summary>Projects & notes</summary>${contextMarkup(selected.id)}</details></div>
- <div data-panel-content="tasks" ${panel === "tasks" ? "" : "hidden"}><div class="row"><select id="mode" aria-label="Task mode"><option value="chat">Local chat · no source reading</option>${sourceModeOption(selected)}</select><button id="preview">Preview task</button></div><details><summary>Recurring jobs · review before enabling</summary><div class="row"><select id="minutes" aria-label="Schedule interval"><option value="1">Every minute (trial)</option><option value="15">Every 15 minutes</option><option value="60">Every hour</option><option value="1440">Every 24 hours</option></select><button class="secondary" id="schedule" ${proposals.has(selectedKey) ? "" : "disabled"}>Schedule task</button></div></details><div id="proposal">${proposalMarkup(selectedKey)}</div><h2>Work & execution evidence</h2><div id="activity">${activity()}</div><h2>Recurring jobs</h2>${routineMarkup(selected.id)}<button data-stop-companion="${selected.id}" class="secondary">Stop this Companion</button></div>
+ <div data-panel-content="tasks" ${panel === "tasks" ? "" : "hidden"}><div class="row"><select id="mode" aria-label="Task mode"><option value="chat">Local chat · no source reading</option>${selectedSession ? '<option value="project-briefing">Project briefing · approved notes only</option>' : sourceModeOption(selected)}</select><button id="preview">Preview task</button></div><details><summary>Recurring jobs · review before enabling</summary><div class="row"><select id="minutes" aria-label="Schedule interval"><option value="1">Every minute (trial)</option><option value="15">Every 15 minutes</option><option value="60">Every hour</option><option value="1440">Every 24 hours</option></select><button class="secondary" id="schedule" ${proposals.has(selectedKey) ? "" : "disabled"}>${tasks.get(selectedKey)?.mode === "project-briefing" ? "Save paused briefing" : "Schedule task"}</button></div></details><div id="proposal">${proposalMarkup(selectedKey)}</div><h2>Work & execution evidence</h2><div id="activity">${activity()}</div><h2>Recurring jobs</h2>${routineMarkup(selected.id)}<button data-stop-companion="${selected.id}" class="secondary">Stop this Companion</button></div>
  <div data-panel-content="settings" ${panel === "settings" ? "" : "hidden"}><details open><summary>Model & profile settings</summary><button id="profile-appearance" class="secondary">Change appearance</button><details class="model-disclosure" ${(current?.model && catalog?.ollama.status === "ready") || current?.provider === "apple" ? "" : "open"}><summary>Local model setup</summary>${modelSetup(current ?? selected)}</details><section><details id="settings" ${settingsOpen ? "open" : ""}><summary>Customize Companion · profile, memory & permissions</summary><h3>Identity</h3><label>Name<input id="name" value="${htmlText(selected.name)}"></label><label>Personality<textarea id="personality">${htmlText(selected.personality)}</textarea></label><label>Tone<input id="tone" value="${htmlText(selected.tone)}"></label><label>Role<textarea id="role">${htmlText(selected.role)}</textarea></label><h3>Memory</h3><label>Inspectable memory<textarea id="memory">${htmlText(selected.memory)}</textarea></label><h3>Allowed sources & tools</h3><p class="muted">Local model only. Read-only source access. No shell, file editing or cloud fallback. Memory proposals require approval.</p>${sourcePermissions(selected)}<button id="save">Save profile</button><button id="reload-profile" class="secondary">Reload current profile</button></details></section></details></div>
  <div data-panel-content="focus" ${panel === "focus" ? "" : "hidden"}>${template(selected) === "moku" ? focusMarkup(selected) + nurturingMarkup(selected) : "<p>No focus session for this Bot.</p>"}</div>
  </div></div>`;
@@ -1426,6 +1465,12 @@ function render(): void {
 						minutes: value("minutes"),
 					});
 					if ((e as HTMLElement).id !== "minutes") {
+						const schedule = document.getElementById("schedule");
+						if (schedule)
+							schedule.textContent =
+								value("mode") === "project-briefing"
+									? "Save paused briefing"
+									: "Schedule task";
 						proposals.delete(selectedKey);
 						const preview = document.getElementById("proposal");
 						if (preview) preview.innerHTML = proposalMarkup(selectedKey);

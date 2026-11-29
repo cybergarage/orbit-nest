@@ -1,0 +1,183 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { ProjectContext } from "../src/project-context";
+import { SyntheticRuntime } from "./ollama-fixture";
+
+const bot = "research";
+const template = "project-briefing";
+const notes = ["Cobalt is the approved field color.", "Foreign private note."];
+
+async function fixture(onInference?: () => Promise<void>) {
+	const root = await fs.mkdtemp(path.join(os.tmpdir(), "nest-briefing-"));
+	const work = path.join(root, "work.json");
+	const requests: string[] = [];
+	const model = (async (_url, init) => {
+		requests.push(String(init?.body));
+		await onInference?.();
+		return Response.json({
+			message: { content: "Synthetic Project briefing" },
+		});
+	}) as typeof fetch;
+	const open = async () => {
+		const runtime = new SyntheticRuntime(work, model);
+		const context = await ProjectContext.open(
+			path.join(root, "context"),
+			runtime,
+		);
+		runtime.context = context;
+		return { runtime, context };
+	};
+	const { runtime, context } = await open();
+	const projects = [];
+	for (const [index, note] of notes.entries()) {
+		const project = randomUUID();
+		const session = randomUUID();
+		await context.createProject(bot, `Project ${index}`, project);
+		await context.createSession(bot, project, `Chat ${index}`, session);
+		await context.select(bot, session);
+		await context.addMemory(bot, note, randomUUID(), session);
+		projects.push({ project, session });
+	}
+	await context.select(bot, projects[0].session);
+	runtime.schedule(bot, "Summarize recorded decisions", 1440, template);
+	const [routine] = runtime.store.snapshot().schedules;
+	return { root, requests, routine, projects, runtime, context, open };
+}
+
+test("briefings start paused and produce one scoped local Inbox receipt per run", async () => {
+	const f = await fixture();
+	let { runtime } = f;
+	try {
+		const state = () => runtime.store.snapshot();
+		assert.equal(f.routine.paused, true);
+		assert.deepEqual(runtime.store.materialize(f.routine.next), []);
+		const manual = runtime.store.enqueue("manual:briefing", f.routine.payload);
+		assert.equal(
+			runtime.store.enqueue("manual:briefing", f.routine.payload),
+			manual,
+		);
+		await f.context.select(bot, f.projects[1].session);
+		await runtime.tick();
+		assert.equal(
+			state().runs.find((run) => run.id === manual)?.status,
+			"succeeded",
+		);
+		assert.equal(f.requests.length, 1);
+		assert.match(f.requests[0], /Cobalt is the approved field color/);
+		assert.doesNotMatch(f.requests[0], /Foreign private note|"tools":/);
+		assert.equal(
+			runtime.notifications.list(state()).find((n) => n.runId === manual)
+				?.target?.sessionId,
+			f.projects[0].session,
+		);
+		assert.doesNotMatch(
+			JSON.stringify(state().data.projectContext),
+			new RegExp(manual),
+		);
+
+		const target = runtime.store.snapshot().schedules[0].payload as {
+			context: NonNullable<ReturnType<ProjectContext["selection"]>>;
+		};
+		const lease = await f.context.begin(
+			target.context,
+			"inspect-briefing-transcript",
+		);
+		try {
+			assert.deepEqual(lease.history, []);
+		} finally {
+			await lease.close();
+		}
+
+		runtime.pauseRoutine(f.routine.id, false);
+		const [next] = state().schedules;
+		assert.equal(runtime.store.materialize(next.next).length, 1);
+		assert.deepEqual(runtime.store.materialize(next.next), []);
+		await runtime.tick();
+		await runtime.close();
+		({ runtime } = await f.open());
+		await runtime.tick();
+		assert.equal(f.requests.length, 2);
+		const receipts = runtime.notifications.list(state());
+		assert.equal(receipts.length, 2);
+		assert.ok(
+			receipts.every((r) => r.target?.projectId === f.projects[0].project),
+		);
+	} finally {
+		await runtime.close();
+		await fs.rm(f.root, { recursive: true, force: true });
+	}
+});
+
+test("an interrupted registration or revoked Project membership cannot call the model", async () => {
+	const f = await fixture();
+	try {
+		// Simulate a crash between Core's create/unpause and a durable grant.
+		f.runtime.store.pause(f.routine.id, false);
+		await f.runtime.tick();
+		assert.equal(f.runtime.store.snapshot().schedules[0].paused, true);
+		await f.context.projects.changeMembership(f.projects[0].session, {
+			projectId: f.projects[1].project,
+			sourceProjectId: f.projects[0].project,
+			operationId: randomUUID(),
+			expectedRevision: 1,
+		});
+		const run = f.runtime.store.enqueue("manual:revoked", f.routine.payload);
+		await f.runtime.tick();
+		const state = f.runtime.store.snapshot();
+		assert.equal(state.runs.find((r) => r.id === run)?.status, "failed");
+		assert.match(
+			state.runs.find((r) => r.id === run)?.result ?? "",
+			/membership|scope/i,
+		);
+		assert.equal(f.requests.length, 0);
+		assert.equal(f.runtime.notifications.list(state).length, 0);
+	} finally {
+		await f.runtime.close();
+		await fs.rm(f.root, { recursive: true, force: true });
+	}
+});
+
+test("pausing and resuming cannot restore authority to in-flight output", async () => {
+	let didArrive!: () => void;
+	const arrived = new Promise<void>((resolve) => {
+		didArrive = resolve;
+	});
+	let unblock!: () => void;
+	const finish = new Promise<void>((resolve) => {
+		unblock = resolve;
+	});
+	const f = await fixture(async () => {
+		didArrive();
+		await finish;
+	});
+	let pending: Promise<void> | undefined;
+	try {
+		f.runtime.pauseRoutine(f.routine.id, false);
+		const [routine] = f.runtime.store.snapshot().schedules;
+		f.runtime.store.materialize(routine.next);
+		pending = f.runtime.tick();
+		await Promise.race([
+			arrived,
+			pending.then(() => {
+				throw Error("Briefing did not reach the synthetic model");
+			}),
+		]);
+		f.runtime.pauseRoutine(routine.id, true);
+		f.runtime.pauseRoutine(routine.id, false);
+		unblock();
+		await pending;
+		const state = f.runtime.store.snapshot();
+		assert.equal(state.runs[0]?.status, "failed");
+		assert.match(state.runs[0]?.result ?? "", /permission changed/);
+		assert.equal(f.runtime.notifications.list(state).length, 0);
+	} finally {
+		unblock();
+		await pending;
+		await f.runtime.close();
+		await fs.rm(f.root, { recursive: true, force: true });
+	}
+});
