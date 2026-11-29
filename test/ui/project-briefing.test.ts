@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { _electron as electron, expect, test } from "@playwright/test";
-import { openBotPanel } from "./navigation";
+import { openBotPanel, openContextTools } from "./navigation";
 
 test("Project briefing previews its own scope and saves paused across restart", async () => {
 	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "nest-briefing-ui-"));
@@ -138,11 +138,14 @@ test("Run now delivers a scoped briefing whose read receipt survives restart", a
 			{ projectId: randomUUID(), sessionId: randomUUID() },
 		);
 		await page.getByRole("button", { name: "Switch to Research companion" }).click();
-		await openBotPanel(page, "conversations");
-		await page.getByText("Project notes", { exact: true }).click();
-		await page.getByLabel("New Project note", { exact: true }).fill(note);
-		await page.getByRole("button", { name: "Save Project note", exact: true }).click();
-		await expect(page.locator("[data-project-note]").getByText(note, { exact: true })).toBeVisible();
+		await openContextTools(page);
+		const notes = page.locator("#project-notes-panel");
+		await expect(notes).toBeVisible();
+		if (!(await notes.evaluate((node) => (node as HTMLDetailsElement).open)))
+			await notes.locator("summary").first().click();
+		await notes.getByLabel("New Project note", { exact: true }).fill(note);
+		await notes.getByRole("button", { name: "Save Project note", exact: true }).click();
+		await expect(notes.locator("[data-project-note]").getByText(note, { exact: true })).toBeVisible();
 		await openBotPanel(page, "tasks");
 		await page.getByLabel("Task mode").selectOption("project-briefing");
 		await page.locator("#prompt").fill("Summarize the approved marker");
