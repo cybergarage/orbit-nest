@@ -19,7 +19,7 @@
     "test:packaged-memory": "ELECTRON_RUN_AS_NODE=1 electron test/fixtures/packaged-memory.mjs"
   },
   "dependencies": {
-    "@cybergarage/orbit": "file:vendor/orbit-core-d7535aa86920.tgz",
+    "@cybergarage/orbit": "0.9.4-next.3",
     "ollama": "0.6.3"
   },
   "devDependencies": {

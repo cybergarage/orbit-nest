@@ -3,24 +3,32 @@ import { createHash } from "node:crypto";
 const provenance = JSON.parse(
 	await fs.readFile("vendor/core-provenance.json", "utf8"),
 );
-if (
-	!/^[a-f0-9]{40}$/.test(provenance.sourceCommit) ||
-	provenance.archive !==
-		`orbit-core-${provenance.sourceCommit.slice(0, 12)}.tgz`
-)
-	throw Error("Invalid pinned source identity");
-const bytes = await fs.readFile(`vendor/${provenance.archive}`);
-if (createHash("sha256").update(bytes).digest("hex") !== provenance.sha256)
-	throw Error("Core archive checksum mismatch");
+const name = "@cybergarage/orbit";
+const packageRoot = `node_modules/${name}`;
+const manifest = JSON.parse(await fs.readFile("package.json", "utf8"));
 const lock = JSON.parse(await fs.readFile("package-lock.json", "utf8"));
-const dependency = lock.packages["node_modules/@cybergarage/orbit"];
+const dependency = lock.packages[packageRoot];
 if (
-	dependency.resolved !== `file:vendor/${provenance.archive}` ||
-	dependency.integrity !==
-		`sha512-${createHash("sha512").update(bytes).digest("base64")}`
+	provenance.repository !== "https://github.com/cybergarage/orbit" ||
+	!/^[a-f0-9]{40}$/.test(provenance.sourceCommit) ||
+	!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(provenance.version) ||
+	provenance.tag !== `v${provenance.version}` ||
+	provenance.resolved !==
+		`https://registry.npmjs.org/${name}/-/orbit-${provenance.version}.tgz` ||
+	!/^sha512-[A-Za-z0-9+/]{86}==$/.test(provenance.integrity) ||
+	manifest.dependencies[name] !== provenance.version ||
+	lock.packages[""].dependencies[name] !== provenance.version ||
+	dependency?.version !== provenance.version ||
+	dependency?.resolved !== provenance.resolved ||
+	dependency?.integrity !== provenance.integrity
 )
-	throw Error("Core lockfile identity or integrity mismatch");
+	throw Error("Core npm dependency, provenance or lockfile mismatch");
 if (process.argv.includes("--installed")) {
+	const installed = JSON.parse(
+		await fs.readFile(`${packageRoot}/package.json`, "utf8"),
+	);
+	if (installed.name !== name || installed.version !== provenance.version)
+		throw Error("Installed package identity differs from the Core pin");
 	const module = await fs.readFile(
 		"node_modules/@cybergarage/orbit/dist/core/execution/scheduled-work.js",
 	);
@@ -52,8 +60,10 @@ if (process.argv.includes("--installed")) {
 		const bytes = await fs.readFile(`node_modules/@cybergarage/orbit/${file}`);
 		if (createHash("sha256").update(bytes).digest("hex") !== provenance[key])
 			throw new Error(
-				"Installed runtime module/source differs from pinned core",
+				`Installed runtime module/source differs from pinned core: ${file}`,
 			);
 	}
 }
-console.log(`Verified local Orbit package from ${provenance.sourceCommit}`);
+console.log(
+	`Verified Orbit ${provenance.version} from ${provenance.sourceCommit}`,
+);
