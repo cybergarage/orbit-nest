@@ -32,14 +32,18 @@ jobs:
       - name: Build the previous briefing revision
         working-directory: .ci-briefing-baseline
         run: |
+          # Share one verified install only when every dependency input matches.
+          cmp package.json ../package.json
+          cmp package-lock.json ../package-lock.json
+          cmp vendor/core-provenance.json ../vendor/core-provenance.json
+          ln -s ../node_modules node_modules
           npm run core:verify
-          npm ci
           npm run core:verify-installed
           npm run build
       - name: Verify Project briefing state across builds
         env:
           NEST_BRIEFING_BASELINE_APP: ${{ github.workspace }}/.ci-briefing-baseline
-        run: npm exec -- playwright test test/ui/project-briefing.test.ts --grep 'Run now delivers a scoped briefing'
+        run: node node_modules/@playwright/test/cli.js test test/ui/project-briefing.test.ts --grep 'Run now delivers a scoped briefing'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
