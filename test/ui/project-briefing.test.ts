@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { _electron as electron, expect, test } from "@playwright/test";
+import { _electron as electron, expect, type Page, test } from "@playwright/test";
 import { openBotPanel, openContextTools } from "./navigation";
 
 test("Project briefing previews its own scope and saves paused across restart", async () => {
@@ -82,9 +82,26 @@ test("Project briefing previews its own scope and saves paused across restart", 
 	}
 });
 
+async function openProjectNotes(page: Page) {
+	await openContextTools(page);
+	const notes = page.locator("#project-notes-panel");
+	await expect(notes).toBeVisible();
+	if (!(await notes.evaluate((node) => (node as HTMLDetailsElement).open)))
+		await notes.locator("summary").first().click();
+	return notes;
+}
+
 test("Run now delivers a scoped briefing whose read receipt survives reopening", async () => {
+	await exerciseBriefing("keep");
+});
+
+test("Deactivating a Project note during Run now prevents a saved briefing receipt", async () => {
+	await exerciseBriefing("deactivate");
+});
+
+async function exerciseBriefing(noteAction: "keep" | "deactivate") {
 	test.setTimeout(60000);
-	const baseline = process.env.NEST_BRIEFING_BASELINE_APP;
+	const baseline = noteAction === "keep" ? process.env.NEST_BRIEFING_BASELINE_APP : undefined;
 	const current = await fs.realpath(process.cwd());
 	const initial = baseline === undefined ? current : await fs.realpath(baseline);
 	if (baseline !== undefined) {
@@ -92,6 +109,10 @@ test("Run now delivers a scoped briefing whose read receipt survives reopening",
 		await fs.access(path.join(initial, "dist", "main.cjs"));
 	}
 	const requests: string[] = [];
+	let releaseResponse = () => {};
+	const responseGate = new Promise<void>((resolve) => {
+		releaseResponse = resolve;
+	});
 	const result = "Synthetic briefing result for the Inbox.";
 	const stub = createServer(async (req, res) => {
 		res.setHeader("Content-Type", "application/json");
@@ -101,6 +122,7 @@ test("Run now delivers a scoped briefing whose read receipt survives reopening",
 			let body = "";
 			for await (const chunk of req) body += chunk.toString();
 			requests.push(body);
+			if (noteAction === "deactivate") await responseGate;
 			res.end(JSON.stringify({ message: { content: result } }));
 		} else {
 			res.writeHead(404).end("{}");
@@ -146,11 +168,7 @@ test("Run now delivers a scoped briefing whose read receipt survives reopening",
 			{ projectId: randomUUID(), sessionId: randomUUID() },
 		);
 		await page.getByRole("button", { name: "Switch to Research companion" }).click();
-		await openContextTools(page);
-		const notes = page.locator("#project-notes-panel");
-		await expect(notes).toBeVisible();
-		if (!(await notes.evaluate((node) => (node as HTMLDetailsElement).open)))
-			await notes.locator("summary").first().click();
+		const notes = await openProjectNotes(page);
 		await notes.getByLabel("New Project note", { exact: true }).fill(note);
 		await notes.getByRole("button", { name: "Save Project note", exact: true }).click();
 		await expect(notes.locator("[data-project-note]").getByText(note, { exact: true })).toBeVisible();
@@ -174,6 +192,43 @@ test("Run now delivers a scoped briefing whose read receipt survives reopening",
 		const inbox = () => page.getByRole("region", { name: "Local result notifications" });
 		const unread = () => inbox().getByRole("heading", { name: "Unseen results · 1", exact: true });
 		const read = () => inbox().getByRole("heading", { name: "Unseen results · 0", exact: true });
+		if (noteAction === "deactivate") {
+			await expect.poll(() => requests.length).toBe(1);
+			expect(requests[0]).toContain(note);
+			const activeNotes = await openProjectNotes(page);
+			await activeNotes.locator("[data-project-note]").filter({ hasText: note })
+				.getByRole("button", { name: "Deactivate note", exact: true }).click();
+			await activeNotes.getByRole("button", { name: "Confirm deactivate", exact: true }).click();
+			await expect(activeNotes.getByText("No active notes.", { exact: true })).toBeVisible();
+			releaseResponse();
+
+			const inspect = () => inbox().getByRole("button", { name: "Inspect attempt", exact: true });
+			const noSavedResult = async () => {
+				await expect(read()).toBeVisible();
+				await expect(inbox().getByRole("button", { name: "Open saved result", exact: true })).toHaveCount(0);
+				await expect(inspect()).toHaveCount(1);
+			};
+			await openBotPanel(page, "conversations");
+			await noSavedResult();
+			const failedRun = await inspect().getAttribute("data-receipt");
+			expect(failedRun).toBeTruthy();
+			await inspect().click();
+			const failed = page.locator('#activity article[data-status="failed"]');
+			await expect(failed).toHaveCount(1);
+			await failed.getByText("Saved execution outcome", { exact: true }).click();
+			await expect(failed.getByText("Project notes changed; briefing result was not saved", { exact: true })).toBeVisible();
+			await expect(failed.getByText(result, { exact: true })).toHaveCount(0);
+
+			await app.close();
+			app = await launch(current);
+			page = await app.firstWindow();
+			await page.getByRole("button", { name: "Switch to Research companion" }).click();
+			await openBotPanel(page, "conversations");
+			await noSavedResult();
+			await expect(inspect()).toHaveAttribute("data-receipt", failedRun ?? "");
+			expect(requests).toHaveLength(1);
+			return;
+		}
 		await expect(unread()).toBeVisible({ timeout: 10000 });
 		expect(requests).toHaveLength(1);
 		expect(requests[0]).toContain(note);
@@ -199,6 +254,7 @@ test("Run now delivers a scoped briefing whose read receipt survives reopening",
 		await expect(page.getByText(result, { exact: true })).toBeVisible();
 		expect(requests).toHaveLength(1);
 	} finally {
+		releaseResponse();
 		try {
 			await app?.close();
 		} finally {
@@ -207,4 +263,4 @@ test("Run now delivers a scoped briefing whose read receipt survives reopening",
 			await fs.rm(profile, { recursive: true, force: true });
 		}
 	}
-});
+}
