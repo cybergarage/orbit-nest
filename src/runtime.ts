@@ -1,6 +1,7 @@
 import { canonicalJSON } from "@cybergarage/orbit/dist/core/execution/canonical-json.js";
 import { projectModel } from "./project-model";
 import { isCharacterColor } from "./appearance";
+import { BriefingEvents } from "./briefing-events";
 import {
 	ConversationInput,
 	capturedMessageId,
@@ -82,6 +83,7 @@ export class Runtime {
 	readonly notifications: ResultNotifications;
 	readonly approvalAnswers: ApprovalAnswers;
 	readonly conversationInput: ConversationInput;
+	private readonly briefingEvents: BriefingEvents;
 	context?: ProjectContext;
 	private busy = false;
 	private closing = false;
@@ -139,6 +141,7 @@ export class Runtime {
 			]);
 		let notifications: ResultNotifications | undefined;
 		let answers: ApprovalAnswers | undefined;
+		let events: BriefingEvents | undefined;
 		try {
 			notifications = this.notifications = new ResultNotifications(
 				`${file}.notifications.json`,
@@ -147,11 +150,15 @@ export class Runtime {
 				`${file}.answers.json`,
 				approvalCheckpoint,
 			);
+			events = this.briefingEvents = new BriefingEvents(
+				`${file}.briefing-events.json`,
+			);
 			this.conversationInput = new ConversationInput(
 				`${file}.messages.json`,
 				messageCheckpoint,
 			);
 		} catch (error) {
+			events?.close();
 			answers?.close();
 			notifications?.close();
 			this.store.close();
@@ -742,6 +749,7 @@ export class Runtime {
 		this.bot(id);
 		const state = this.store.snapshot();
 		try {
+			this.briefingEvents.revoke(id);
 			this.conversationInput.stop(id, this.store);
 		} finally {
 			for (const schedule of state.schedules)
@@ -786,6 +794,28 @@ export class Runtime {
 		// Creation and pause are separate Core transactions. No grant exists
 		// yet; a restart pauses the incomplete registration before materializing it.
 		if (mode === "project-briefing") this.store.pause(idCreated, true);
+	}
+	/** Host-only synthetic source opt-in; does not resume the schedule. */
+	bindBriefingEventSource(scheduleId: string): void {
+		const schedule = this.store
+			.snapshot()
+			.schedules.find((value) => value.id === scheduleId);
+		if (
+			this.closing ||
+			!schedule ||
+			schedule.effect !== "read" ||
+			(schedule.payload as Partial<Task>)?.kind !== "project-briefing" ||
+			!capturedContext(schedule.payload)
+		)
+			throw new Error("Select a scoped Project briefing for the event source");
+		this.briefingEvents.bind(scheduleId, schedule.payload);
+	}
+	revokeBriefingEventSource(): void {
+		this.briefingEvents.revoke();
+	}
+	acceptBriefingEvent(input: unknown): void {
+		if (this.closing) throw new Error("Host is closing");
+		this.briefingEvents.accept(input);
 	}
 	private briefingGrants(): Record<string, string> {
 		const saved = this.store.snapshot().data.briefingGrants;
@@ -842,6 +872,19 @@ export class Runtime {
 			occurrence.runId !== run.id
 		)
 			throw Error("Project briefing permission is unavailable");
+		const eventGrant = this.briefingEvents.authorize(run, schedule.id);
+		if (eventGrant !== undefined) {
+			if (
+				this.store
+					.snapshot()
+					.attempts.some(
+						(attempt) =>
+							attempt.runId === run.id && attempt.status === "unknown",
+					)
+			)
+				throw new Error("Interrupted briefing event is not replayed");
+			return eventGrant;
+		}
 		if (!occurrence.scheduleId && occurrence.id.startsWith("manual:"))
 			return "manual";
 		const token = this.briefingGrants()[schedule.id];
@@ -939,6 +982,7 @@ export class Runtime {
 			if (this.store.snapshot().data.contextRecoveryError)
 				this.store.setData("contextRecoveryError", "");
 			this.repairBriefingSchedules();
+			this.briefingEvents.reconcile(this.store);
 			this.store.materialize(Date.now());
 			const claim = this.store.claimNext();
 			if (!claim) return;
@@ -1265,6 +1309,7 @@ export class Runtime {
 		while (this.busy) await new Promise((resolve) => setTimeout(resolve, 10));
 		await this.context?.close();
 		this.conversationInput.close();
+		this.briefingEvents.close();
 		this.approvalAnswers.close();
 		this.notifications.close();
 		this.store.close();

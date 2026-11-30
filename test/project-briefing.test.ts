@@ -230,7 +230,11 @@ test("pausing and resuming cannot restore authority to in-flight output", async 
 	}
 });
 
-for (const change of ["own note", "other Project note", "membership"] as const) {
+for (const change of [
+	"own note",
+	"other Project note",
+	"membership",
+] as const) {
 	test(`briefing commit rechecks its captured scope after a change to ${change}`, async () => {
 		let signalInference!: () => void;
 		const inference = new Promise<void>((resolve) => {
@@ -306,3 +310,171 @@ for (const change of ["own note", "other Project note", "membership"] as const) 
 		}
 	});
 }
+
+const syntheticEvent = {
+	source: "synthetic-project-update",
+	id: "dropped-ack",
+	revision: 1,
+};
+
+test("source redelivery after a lost acknowledgement produces one receipt in the bound Project", async () => {
+	const f = await fixture();
+	let { runtime } = f;
+	try {
+		assert.throws(
+			() => runtime.acceptBriefingEvent(syntheticEvent),
+			/disabled/,
+		);
+		runtime.bindBriefingEventSource(f.routine.id);
+		assert.throws(
+			() =>
+				runtime.acceptBriefingEvent({
+					...syntheticEvent,
+					source: "unapproved-source",
+				}),
+			/unsupported/,
+		);
+		assert.throws(
+			() =>
+				runtime.acceptBriefingEvent({
+					...syntheticEvent,
+					text: "Rejected instruction",
+				}),
+			/unsupported/,
+		);
+		runtime.acceptBriefingEvent(syntheticEvent);
+		assert.equal(runtime.store.snapshot().runs.length, 0);
+		// Commit Core work but deliberately omit the event acknowledgement.
+		const original = runtime.store.enqueue(
+			"source-briefing:dropped-ack",
+			f.routine.payload,
+		);
+		await runtime.close();
+		const reopened = await f.open();
+		({ runtime } = reopened);
+		await reopened.context.select(bot, f.projects[1].session);
+		runtime.acceptBriefingEvent(syntheticEvent);
+		assert.throws(
+			() => runtime.acceptBriefingEvent({ ...syntheticEvent, revision: 2 }),
+			/Conflicting/,
+		);
+		await runtime.tick();
+		runtime.acceptBriefingEvent(syntheticEvent);
+		await runtime.tick();
+		const state = runtime.store.snapshot();
+		assert.equal(state.schedules[0]?.paused, true);
+		assert.equal(state.runs.length, 1);
+		assert.equal(state.runs[0]?.status, "succeeded");
+		assert.equal(state.attempts.length, 1);
+		assert.equal(f.requests.length, 1);
+		assert.match(f.requests[0], /Cobalt is the approved field color/);
+		assert.doesNotMatch(
+			f.requests[0],
+			/Foreign private note|Rejected instruction|dropped-ack/,
+		);
+		const receipts = runtime.notifications.list(state);
+		assert.equal(receipts.length, 1);
+		const [receipt] = receipts;
+		assert.equal(receipt.runId, original);
+		assert.equal(receipt.botId, bot);
+		assert.equal(receipt.target?.projectId, f.projects[0].project);
+		assert.equal(receipt.target?.sessionId, f.projects[0].session);
+		for (const [reader, session] of [
+			[bot, f.projects[1].session],
+			["documents", f.projects[0].session],
+		]) {
+			assert.throws(
+				() => runtime.notifications.read(state, receipt.id, reader, session),
+				/target changed/,
+			);
+		}
+		assert.equal(runtime.notifications.list(state)[0]?.read, false);
+	} finally {
+		await runtime.close();
+		await fs.rm(f.root, { recursive: true, force: true });
+	}
+});
+
+test("revocation before dispatch cannot be undone by rebinding or redelivery", async () => {
+	const f = await fixture();
+	let { runtime } = f;
+	try {
+		runtime.bindBriefingEventSource(f.routine.id);
+		runtime.acceptBriefingEvent(syntheticEvent);
+		runtime.acceptBriefingEvent({ ...syntheticEvent, id: "pending-only" });
+		const original = runtime.store.enqueue(
+			"source-briefing:dropped-ack",
+			f.routine.payload,
+		);
+		runtime.revokeBriefingEventSource();
+		assert.throws(
+			() => runtime.acceptBriefingEvent(syntheticEvent),
+			/disabled/,
+		);
+		await runtime.close();
+		({ runtime } = await f.open());
+		runtime.bindBriefingEventSource(f.routine.id);
+		runtime.acceptBriefingEvent(syntheticEvent);
+		runtime.acceptBriefingEvent({ ...syntheticEvent, id: "pending-only" });
+		await runtime.tick();
+		await runtime.tick();
+		const state = runtime.store.snapshot();
+		assert.equal(state.runs.length, 1);
+		assert.equal(state.runs[0]?.id, original);
+		assert.equal(state.runs[0]?.status, "failed");
+		assert.match(state.runs[0]?.result ?? "", /permission/);
+		assert.equal(f.requests.length, 0);
+		assert.equal(runtime.notifications.list(state).length, 0);
+	} finally {
+		await runtime.close();
+		await fs.rm(f.root, { recursive: true, force: true });
+	}
+});
+
+test("revocation during inference prevents a result even after rebinding", async () => {
+	let arrived!: () => void;
+	let unblock!: () => void;
+	const inference = new Promise<void>((resolve) => {
+		arrived = resolve;
+	});
+	const response = new Promise<void>((resolve) => {
+		unblock = resolve;
+	});
+	const f = await fixture(async () => {
+		arrived();
+		await response;
+	});
+	let pending: Promise<void> | undefined;
+	try {
+		f.runtime.bindBriefingEventSource(f.routine.id);
+		f.runtime.acceptBriefingEvent(syntheticEvent);
+		pending = f.runtime.tick();
+		await Promise.race([
+			inference,
+			pending.then(() => {
+				throw Error("Briefing did not reach the synthetic model");
+			}),
+		]);
+		f.runtime.revokeBriefingEventSource();
+		f.runtime.bindBriefingEventSource(f.routine.id);
+		unblock();
+		await pending;
+		f.runtime.acceptBriefingEvent(syntheticEvent);
+		await f.runtime.tick();
+		const state = f.runtime.store.snapshot();
+		assert.equal(f.requests.length, 1);
+		assert.equal(state.runs.length, 1);
+		assert.equal(state.runs[0]?.status, "failed");
+		assert.match(state.runs[0]?.result ?? "", /permission/);
+		assert.doesNotMatch(
+			state.runs[0]?.result ?? "",
+			/Synthetic Project briefing/,
+		);
+		assert.equal(f.runtime.notifications.list(state).length, 0);
+	} finally {
+		unblock();
+		await pending;
+		await f.runtime.close();
+		await fs.rm(f.root, { recursive: true, force: true });
+	}
+});
