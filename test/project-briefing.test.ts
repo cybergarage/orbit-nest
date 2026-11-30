@@ -112,6 +112,54 @@ test("briefings start paused and produce one scoped local Inbox receipt per run"
 	}
 });
 
+test("overdue briefing ticks coalesce and the queued scope survives reopening", async () => {
+	const f = await fixture();
+	let { runtime } = f;
+	try {
+		runtime.pauseRoutine(f.routine.id, false);
+		const [schedule] = runtime.store.snapshot().schedules;
+		assert.ok(schedule.interval);
+		const latestDue = schedule.next + 3 * schedule.interval;
+		const now = latestDue + 1;
+
+		// Use the Core clock input to represent a host that missed three intervals.
+		// Close after admission, before the host claims or calls the model.
+		const admitted = runtime.store.materialize(now);
+		assert.equal(admitted.length, 1);
+		const [occurrence] = runtime.store.snapshot().occurrences;
+		assert.equal(occurrence.due, latestDue);
+		assert.equal(occurrence.scheduleId, schedule.id);
+		assert.equal(runtime.store.snapshot().runs[0]?.status, "queued");
+		assert.equal(f.requests.length, 0);
+		await runtime.close();
+
+		const reopened = await f.open();
+		({ runtime } = reopened);
+		await reopened.context.select(bot, f.projects[1].session);
+		assert.deepEqual(runtime.store.materialize(now), []);
+		await runtime.tick();
+		await runtime.tick();
+
+		const state = runtime.store.snapshot();
+		assert.deepEqual(state.occurrences, [occurrence]);
+		assert.equal(state.schedules[0]?.next, latestDue + schedule.interval);
+		assert.equal(state.runs.length, 1);
+		assert.equal(state.runs[0]?.id, occurrence.runId);
+		assert.equal(state.runs[0]?.status, "succeeded");
+		assert.equal(state.attempts.length, 1);
+		assert.equal(f.requests.length, 1);
+		assert.match(f.requests[0], /Cobalt is the approved field color/);
+		assert.doesNotMatch(f.requests[0], /Foreign private note/);
+		const receipts = runtime.notifications.list(state);
+		assert.equal(receipts.length, 1);
+		assert.equal(receipts[0]?.runId, occurrence.runId);
+		assert.equal(receipts[0]?.target?.sessionId, f.projects[0].session);
+	} finally {
+		await runtime.close();
+		await fs.rm(f.root, { recursive: true, force: true });
+	}
+});
+
 test("an interrupted registration or revoked Project membership cannot call the model", async () => {
 	const f = await fixture();
 	try {
