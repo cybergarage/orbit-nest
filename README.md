@@ -129,6 +129,8 @@ npm run package
 
 Unit tests use synthetic fixtures. Native UI tests cover renderer isolation, profile/history persistence, persistent memory approval and routine controls. `evidence/` contains synthetic-only screenshots and actual M4 `gemma4:12b` live/crash results. Core tests additionally exercise SIGKILL recovery, stable IDs, one visible result, cancellation, owner exclusion and unknown-effect quarantine. CI uses mocked/local-only unit and UI fixtures; actual Apple UI checks are opt-in with NEST_LIVE_APPLE=1, run on the inspected M4. Linux/Windows CI checks install, types, unit and source build without a helper. CI does not claim live model validation.
 
+The macOS CI also runs the Project briefing receipt scenario from the #26 source build to the candidate source build. Both use the candidate Electron runtime. The first app creates a paused routine and reads its one result; the candidate opens the same disposable profile and checks the routine identity, captured Project/Session scope, saved text and read state without submitting a second model request. A loopback stub provides the only model response. This qualifies this source-build pair, not an installer upgrade, downgrade, or Core package migration.
+
 ## Competitor research
 
 See the [research index](docs/research/README.md) for evidence, visual comparisons, shared use cases and proposed decision records. Research proposals are not approved product decisions.

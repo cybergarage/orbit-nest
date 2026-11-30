@@ -82,8 +82,15 @@ test("Project briefing previews its own scope and saves paused across restart", 
 	}
 });
 
-test("Run now delivers a scoped briefing whose read receipt survives restart", async () => {
+test("Run now delivers a scoped briefing whose read receipt survives reopening", async () => {
 	test.setTimeout(60000);
+	const baseline = process.env.NEST_BRIEFING_BASELINE_APP;
+	const current = await fs.realpath(process.cwd());
+	const initial = baseline === undefined ? current : await fs.realpath(baseline);
+	if (baseline !== undefined) {
+		expect(initial, "Baseline and candidate must be different app directories").not.toBe(current);
+		await fs.access(path.join(initial, "dist", "main.cjs"));
+	}
 	const requests: string[] = [];
 	const result = "Synthetic briefing result for the Inbox.";
 	const stub = createServer(async (req, res) => {
@@ -112,15 +119,16 @@ test("Run now delivers a scoped briefing whose read receipt survives restart", a
 		throw error;
 	}
 	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "nest-briefing-receipt-"));
-	const launch = () =>
+	const launch = (checkout: string) =>
 		electron.launch({
+			cwd: checkout,
 			env: { ...process.env, NEST_TEST_DATA: profile },
 			args: process.env.CI ? [".", "--no-sandbox"] : ["."],
 		});
 	let app: Awaited<ReturnType<typeof launch>> | undefined;
 	const note = "The approved marker is cobalt.";
 	try {
-		app = await launch();
+		app = await launch(initial);
 		let page = await app.firstWindow();
 		await page.evaluate(
 			async ({ projectId, sessionId }) => {
@@ -154,7 +162,14 @@ test("Run now delivers a scoped briefing whose read receipt survives restart", a
 		await page.getByText("Recurring jobs · review before enabling", { exact: true }).click();
 		await page.getByLabel("Schedule interval").selectOption("1440");
 		await page.getByRole("button", { name: "Save paused briefing" }).click();
-		await page.getByRole("button", { name: "Run now", exact: true }).click();
+		const routine = () => page.locator(".routine").filter({ hasText: "Summarize the approved marker" });
+		const runNow = () => routine().getByRole("button", { name: "Run now", exact: true });
+		await expect(routine()).toContainText("Paused · no next run");
+		const routineId = await runNow().getAttribute("data-run-routine");
+		const scope = await routine().locator(".scope").innerText();
+		expect(routineId).toBeTruthy();
+		expect(scope).toContain("Briefing project");
+		await runNow().click();
 		await openBotPanel(page, "conversations");
 		const inbox = () => page.getByRole("region", { name: "Local result notifications" });
 		const unread = () => inbox().getByRole("heading", { name: "Unseen results · 1", exact: true });
@@ -170,13 +185,17 @@ test("Run now delivers a scoped briefing whose read receipt survives restart", a
 		await expect(read()).toBeVisible();
 
 		await app.close();
-		app = await launch();
+		app = await launch(current);
 		page = await app.firstWindow();
 		await page.getByRole("button", { name: "Switch to Research companion" }).click();
 		await openBotPanel(page, "conversations");
 		await expect(read()).toBeVisible();
+		await expect(inbox().getByRole("button", { name: "Mark result read", exact: true })).toHaveCount(0);
 		await openBotPanel(page, "tasks");
-		await expect(page.getByText("Paused · no next run", { exact: true })).toBeVisible();
+		await expect(routine()).toHaveCount(1);
+		await expect(routine()).toContainText("Paused · no next run");
+		await expect(routine().locator(".scope")).toHaveText(scope);
+		await expect(runNow()).toHaveAttribute("data-run-routine", routineId ?? "");
 		await expect(page.getByText(result, { exact: true })).toBeVisible();
 		expect(requests).toHaveLength(1);
 	} finally {
