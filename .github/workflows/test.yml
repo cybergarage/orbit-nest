@@ -22,6 +22,24 @@ jobs:
       - run: npm run test:ui
       - run: npm run package
       - run: npm run test:packaged-memory
+      - name: Check out the previous briefing build
+        uses: actions/checkout@v4
+        with:
+          # Merged #26: includes the durable briefing and predates the restart fixture.
+          ref: 9f1af840615696e98e2e7be06ccd603e7c63e452
+          path: .ci-briefing-baseline
+          persist-credentials: false
+      - name: Build the previous briefing revision
+        working-directory: .ci-briefing-baseline
+        run: |
+          npm run core:verify
+          npm ci
+          npm run core:verify-installed
+          npm run build
+      - name: Verify Project briefing state across builds
+        env:
+          NEST_BRIEFING_BASELINE_APP: ${{ github.workspace }}/.ci-briefing-baseline
+        run: npm exec -- playwright test test/ui/project-briefing.test.ts --grep 'Run now delivers a scoped briefing'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
