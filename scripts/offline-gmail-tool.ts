@@ -20,7 +20,7 @@ export type OfflineGmailScope = Readonly<{
 	sessionId: string;
 }>;
 
-function runOfflineCli(input: string, signal: AbortSignal): Promise<string> {
+export function runOfflineGmailCli(input: string, signal: AbortSignal): Promise<string> {
 	return new Promise((resolve, reject) => {
 		const child = execFile(
 			process.execPath,
@@ -95,7 +95,7 @@ export function offlineGmailTool(
 							Buffer.byteLength(input) > 256 * 1024
 						)
 							return unavailable();
-						const result = await runOfflineCli(input, signal);
+						const result = await runOfflineGmailCli(input, signal);
 						if (signal.aborted || !granted()) return unavailable();
 						return textToolResult(result.trim());
 					} catch {
