@@ -95,6 +95,8 @@ export class OfflineGmailDelivery {
 		file: string,
 		scope: OfflineGmailScope,
 		private readonly clock: () => number = Date.now,
+		/** Fixed host mailbox partition; never a model argument. */
+		mailboxKey?: string,
 	) {
 		this.scope = Object.freeze({
 			botId: scope.botId,
@@ -102,7 +104,11 @@ export class OfflineGmailDelivery {
 			sessionId: scope.sessionId,
 		});
 		this.key = createHash("sha256")
-			.update(JSON.stringify(this.scope))
+			.update(
+				JSON.stringify(
+					mailboxKey === undefined ? this.scope : [this.scope, mailboxKey],
+				),
+			)
 			.digest("hex");
 		this.events = new EventStore(file);
 	}
