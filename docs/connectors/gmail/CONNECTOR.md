@@ -21,3 +21,18 @@ The scoped test inbox saves observations, published receipts, and its opaque com
 A separate manual qualification exercises an opaque history cursor within a fixed Bot, Project, Session, fixture-account, label, and time-boundary grant. Gmail's [history reference](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.history/list) describes non-contiguous IDs, paginated deltas, and the need for a [full sync](https://developers.google.com/workspace/gmail/api/guides/sync) when a history ID is stale. Only an explicit simulated stale-history result can fall back from a delta to baseline. Generic errors do not trigger a new read path.
 
 Capture a baseline anchor before scanning and commit that anchor only after all scoped pages are collected and validated. A subsequent delta can replay changes after the anchor, including changes observed during the baseline scan; the notification ledger suppresses duplicates. Partial pages, exceeded bounds, repeated page tokens, a revoked grant, and boundary mismatches preserve the prior receipt and cursor. An initial scan with no cursor also uses a baseline. This tests a recovery contract, not Gmail transport, account access, or production notification behavior.
+
+### Metadata scope qualification (offline)
+
+Nest's proposed pilot uses only [`gmail.metadata`](https://developers.google.com/workspace/gmail/api/auth/scopes).
+That restricted OAuth scope is mailbox-level, not a Google-enforced label restriction. Nest must separately bind one account, label, date range, and Bot/Project/Session/run grant. Do not request body access, send/modify scopes, or Calendar access. Complete the applicable Google verification and data-use review before distribution.
+
+The offline host boundary in `scripts/offline-gmail-metadata.ts` illustrates a bounded baseline with simulated Google responses: label-filtered `messages.list` (no `q` with this scope), continue by `nextPageToken`, then verify the current label and half-open time range from each METADATA response. Never infer completeness from `resultSizeEstimate` or an assumed order. No full messages, body, snippet, or unrequested headers go to the caller. Incomplete scans hand off no rows and must not advance the stored cursor. Typed `history.list` events and cursor integration are separate work.
+
+Before the first real-account test:
+
+1. Qualify a signed packaged host against the upstream [Core Keychain adapter](https://github.com/cybergarage/orbit/pull/72), using an isolated credential/profile (write, read, lock/unavailable, remove). Never fall back to plaintext or prompt for a token in chat.
+2. With separate consent for a dedicated account/label, verify [Google desktop OAuth](https://developers.google.com/identity/protocols/oauth2/native-app) in the system browser with PKCE S256, a loopback-only callback, matching single-use state, and no broad or stale extra Gmail permissions. Fail closed on mismatch, denial, expiry, disconnected grants, or the wrong mailbox. Keep credentials in the host.
+3. Verify metadata-only projection and disconnect on that account with a manual, local run. Include an outside-label and an outside-window synthetic message. Do not enable background runs, external inference, or mailbox writes.
+
+This qualification does not configure OAuth, integrate a live transport, or use personal email.
