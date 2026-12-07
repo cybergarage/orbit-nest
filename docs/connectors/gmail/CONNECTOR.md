@@ -36,3 +36,22 @@ Before the first real-account test:
 3. Verify metadata-only projection and disconnect on that account with a manual, local run. Include an outside-label and an outside-window synthetic message. Do not enable background runs, external inference, or mailbox writes.
 
 This qualification does not configure OAuth, integrate a live transport, or use personal email.
+
+### Offline qualification of the inference boundary
+
+The synthetic delivery test uses the real Project Ollama adapter through an
+injected fake transport. Before each generation, the host guard checks the
+fixed loopback origin (no redirects), requires trusted-host evidence for the
+same local service with cloud disabled by its launch environment, and matches
+the approved local completion/tool model to its inventory SHA-256 digest. Probe traffic contains no mail. A model replacement between
+research and delivery must not publish a receipt or advance the cursor;
+an unchanged cursor permits a retry after restoring the approved fixture.
+
+The fixture injects that evidence and fails closed when it is absent.
+Ollama documents [local-only launch configuration](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features);
+its authenticated desktop UI cloud-status route is not relied on as a
+daemon API. This qualifies the offline route only. Loopback and digest
+checks are not authentication of the daemon or atomic pinning of a
+mutable tag; production integration still needs to attest the isolated
+service and bind the model through inference. No live Gmail or OAuth is
+enabled by this test.
